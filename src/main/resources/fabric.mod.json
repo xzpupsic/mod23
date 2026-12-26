@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "id": "sobytiya",
+  "version": "1.0.0",
+  "name": "Случайные события",
+  "environment": "*",
+  "entrypoints": { "main": ["ru.sobytiya.SobytiyaMod"] },
+  "depends": { "minecraft": "1.21.1", "fabricloader": ">=0.16.0", "fabric-api": "*" }
+}
