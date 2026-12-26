@@ -9,6 +9,8 @@ import net.fabricmc.fabric.api.message.v1.ServerMessageEvents;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
 import net.minecraft.block.Blocks;
 import net.minecraft.component.DataComponentTypes;
+import net.minecraft.entity.boss.BossBar;
+import net.minecraft.entity.boss.ServerBossBar;
 import net.minecraft.entity.*;
 import net.minecraft.entity.attribute.EntityAttributes;
 import net.minecraft.entity.effect.StatusEffectInstance;
@@ -34,6 +36,16 @@ import static net.minecraft.server.command.CommandManager.literal;
 public class SobytiyaMod implements ModInitializer {
     private static final int INTERVAL = 20 * 60 * 5; // 5 минут
     private static final Random RND = new Random();
+    private static final String[] NAMES = {
+        "Дроны", "СВО", "Полиция", "Буква Z", "Повестка", "Замедление интернета", "Инфляция",
+        "Бензиновый кризис", "Отопление", "Ямы", "Труба", "Поликлиника", "Мошенники", "Субботник",
+        "Санкции", "Импортозамещение", "Отключили свет", "Гопники", "Бабки у подъезда", "Медведь",
+        "Коллекторы", "Бродячие собаки", "Пенсия", "Оливье", "Гололёд", "Сосульки", "Налоговая", "Пробка"};
+    // длительность каждого события в тиках (0 = мгновенное)
+    private static final int[] LENGTH = {
+        1200, 3600, 1800, 2400, 1200, 900, 0, 0, 1200, 0, 400, 400, 300, 1800,
+        0, 0, 1200, 1800, 1800, 1800, 1800, 1800, 0, 400, 800, 900, 0, 400};
+    private final ServerBossBar bar = new ServerBossBar(Text.literal(""), BossBar.Color.RED, BossBar.Style.PROGRESS);
 
     interface Running {
         boolean tick(int t);                 // true = событие закончилось
@@ -53,9 +65,15 @@ public class SobytiyaMod implements ModInitializer {
             timer = 0;
             s.getGameRules().get(GameRules.KEEP_INVENTORY).set(true, s);
         });
-        ServerLifecycleEvents.SERVER_STOPPING.register(s -> stop());
+        ServerLifecycleEvents.SERVER_STOPPING.register(s -> {
+            stop();
+            queued = null;
+            last = 0;
+            bar.clearPlayers();
+        });
         ServerPlayConnectionEvents.DISCONNECT.register((h, s) -> {
             if (current != null) current.leave(h.player);
+            bar.removePlayer(h.player);
         });
         ServerMessageEvents.CHAT_MESSAGE.register((msg, sender, params) -> {
             if (current != null) current.chat(sender, msg.getContent().getString().trim());
@@ -64,18 +82,24 @@ public class SobytiyaMod implements ModInitializer {
             if (players().isEmpty()) return;
             if (current != null && current.tick(time++)) {
                 stop();
-                if (queued != null) { current = queued; queued = null; time = 0; }
+                if (queued != null) { current = queued; queued = null; time = 0; last = 2; }
             }
             if (++timer >= INTERVAL && current == null) {
                 int n;
-                do n = 1 + RND.nextInt(14); while (n == last);
+                do n = 1 + RND.nextInt(NAMES.length); while (n == last);
                 start(n);
             }
+            if (s.getTicks() % 10 == 0) updateBar();
         });
-        // /sob 1..14 - запустить событие вручную (нужны читы)
+        // /sob - случайное событие, /sob 1..28 - выбранное (нужны читы)
         CommandRegistrationCallback.EVENT.register((d, reg, env) -> d.register(
             literal("sob").requires(src -> src.hasPermissionLevel(2))
-                .then(argument("n", IntegerArgumentType.integer(1, 14)).executes(c -> {
+                .executes(c -> {
+                    stop();
+                    start(1 + RND.nextInt(NAMES.length));
+                    return 1;
+                })
+                .then(argument("n", IntegerArgumentType.integer(1, NAMES.length)).executes(c -> {
                     stop();
                     start(IntegerArgumentType.getInteger(c, "n"));
                     return 1;
@@ -116,6 +140,42 @@ public class SobytiyaMod implements ModInitializer {
             }
             case 13 -> current = scammers();
             case 14 -> current = subbotnik();
+            case 15 -> {
+                say("Санкции! То, что у тебя в руке, уходит с рынка (подбери).");
+                for (var p : players()) p.dropSelectedItem(true);
+            }
+            case 16 -> {
+                say("Импортозамещение! Предмет в руке стал вдвое менее прочным.");
+                for (var p : players()) {
+                    ItemStack s = p.getMainHandStack();
+                    if (s.isDamageable()) s.setDamage(s.getDamage() + (s.getMaxDamage() - s.getDamage()) / 2);
+                }
+            }
+            case 17 -> {
+                say("Веерное отключение света!");
+                effect(new StatusEffectInstance(StatusEffects.DARKNESS, 1200, 0));
+            }
+            case 18 -> current = mobs(EntityType.ZOMBIE, 3, "Гопник", "Есть чё? Идут гопники!");
+            case 19 -> current = mobs(EntityType.WITCH, 2, "Баба Зина", "Бабки у подъезда тебя обсуждают!");
+            case 20 -> current = mobs(EntityType.POLAR_BEAR, 1, "Медведь с балалайкой", "Медведь вышел погулять!");
+            case 21 -> current = mobs(EntityType.PILLAGER, 2, "Коллектор", "Ты не платил кредит! Едут коллекторы.");
+            case 22 -> current = mobs(EntityType.WOLF, 4, "Бродячий пёс", "Стая бродячих собак!");
+            case 23 -> {
+                say("Пришла пенсия: 2 хлеба и 1 изумруд. Не шикуй.");
+                for (var p : players()) {
+                    p.giveItemStack(new ItemStack(Items.BREAD, 2));
+                    p.giveItemStack(new ItemStack(Items.EMERALD));
+                }
+            }
+            case 24 -> {
+                say("Доели прошлогодний оливье...");
+                effect(new StatusEffectInstance(StatusEffects.NAUSEA, 400, 0));
+                effect(new StatusEffectInstance(StatusEffects.HUNGER, 400, 0));
+            }
+            case 25 -> current = ice();
+            case 26 -> current = icicles();
+            case 27 -> tax();
+            case 28 -> current = traffic();
         }
     }
 
@@ -395,6 +455,107 @@ public class SobytiyaMod implements ModInitializer {
                     if (!done.contains(p.getUuid()))
                         p.addStatusEffect(new StatusEffectInstance(StatusEffects.WEAKNESS, 1200, 1));
                 return true;
+            }
+        };
+    }
+
+    // ---------- таймер сверху ----------
+    private void updateBar() {
+        players().forEach(bar::addPlayer);
+        int left = Math.max(0, INTERVAL - timer);
+        String text = "Следующее событие через " + clock(left);
+        if (current != null && last > 0)
+            text = "Сейчас: " + NAMES[last - 1] + " (" + clock(Math.max(0, LENGTH[last - 1] - time))
+                    + ") | следующее через " + clock(left);
+        else if (last > 0)
+            text += " | было: " + NAMES[last - 1];
+        bar.setName(Text.literal(text));
+        bar.setPercent(Math.min(1f, left / (float) INTERVAL));
+    }
+
+    private static String clock(int ticks) {
+        int sec = ticks / 20;
+        return String.format("%d:%02d", sec / 60, sec % 60);
+    }
+
+    // ---------- новые события ----------
+    private Running mobs(EntityType<? extends MobEntity> type, int count, String title, String msg) {
+        say(msg);
+        List<Entity> list = new ArrayList<>();
+        var all = players();
+        for (int i = 0; i < count; i++) {
+            var p = all.get(i % all.size());
+            MobEntity m = type.create(p.getServerWorld());
+            if (type == EntityType.PILLAGER)
+                m.equipStack(EquipmentSlot.MAINHAND, new ItemStack(Items.CROSSBOW));
+            spawnNear(p, m, title);
+            if (m instanceof Angerable a) {
+                a.setAngryAt(p.getUuid());
+                a.setAngerTime(1800);
+            }
+            m.setTarget(p);
+            list.add(m);
+        }
+        return timed(list, 1800);
+    }
+
+    private Running ice() {
+        say("Гололёд! Дворник не пришёл.");
+        return new Running() {
+            public boolean tick(int t) {
+                if (t % 40 == 0)
+                    for (var p : players()) {
+                        p.addVelocity(RND.nextDouble() - 0.5, 0.25, RND.nextDouble() - 0.5);
+                        p.velocityModified = true;
+                    }
+                return t > 800;
+            }
+        };
+    }
+
+    private Running icicles() {
+        say("С крыш падают сосульки! Спрячься под крышу.");
+        return new Running() {
+            public boolean tick(int t) {
+                if (t > 100 && t % 80 == 0)
+                    for (var p : players())
+                        if (p.getServerWorld().isSkyVisible(p.getBlockPos().up()))
+                            p.damage(p.getServerWorld().getDamageSources().fallingStalactite(null), 2);
+                return t > 900;
+            }
+        };
+    }
+
+    private void tax() {
+        say("Налоговая! Забирают 13% твоих ресурсов.");
+        for (var p : players()) {
+            var inv = p.getInventory();
+            for (var item : List.of(Items.DIAMOND, Items.EMERALD, Items.GOLD_INGOT, Items.IRON_INGOT, Items.COAL))
+                inv.remove(s -> s.isOf(item), (int) Math.ceil(inv.count(item) * 0.13),
+                        p.playerScreenHandler.getCraftingInput());
+        }
+    }
+
+    private Running traffic() {
+        say("Пробка на 10 баллов!");
+        List<Map.Entry<ServerWorld, BlockPos>> webs = new ArrayList<>();
+        for (var p : players()) {
+            ServerWorld w = p.getServerWorld();
+            for (int x = -2; x <= 2; x++)
+                for (int z = -2; z <= 2; z++) {
+                    BlockPos b = p.getBlockPos().add(x, 0, z);
+                    if (w.getBlockState(b).isAir()) {
+                        w.setBlockState(b, Blocks.COBWEB.getDefaultState());
+                        webs.add(Map.entry(w, b));
+                    }
+                }
+        }
+        return new Running() {
+            public boolean tick(int t) { return t > 400; }
+            public void end() {
+                for (var e : webs)
+                    if (e.getKey().getBlockState(e.getValue()).isOf(Blocks.COBWEB))
+                        e.getKey().setBlockState(e.getValue(), Blocks.AIR.getDefaultState());
             }
         };
     }
